@@ -142,6 +142,7 @@
     let memberMap = new Map();
     let partnerId = null;
     let partnerReciprocal = false;
+    let proposalPending = false;   // my request is waiting for their answer
     let commitments = [];   // me + partner
     let checkins = [];      // me + partner
     let messages = [];      // both directions
@@ -211,7 +212,8 @@
         if (!s || typeof s !== "object" || !("partner_id" in s)) throw new Error("partner unavailable");
         partnerId = s.partner_id ?? null;
         partnerReciprocal = !!s.reciprocal;
-      } catch { partnerId = null; partnerReciprocal = false; loadFailed = true; }
+        proposalPending = !!s.proposal_pending;
+      } catch { partnerId = null; partnerReciprocal = false; proposalPending = false; loadFailed = true; }
     }
 
     async function loadData() {
@@ -301,10 +303,13 @@
 
     function renderSetup() {
       const others = members.filter((m) => m.role === "adult" && m.id !== myId());
-      const waiting = partnerId && !partnerReciprocal;
+      // A partner with no request waiting is one the pairing ended with. They
+      // are not chosen for you: connecting again would be a new request.
+      const waiting = partnerId && proposalPending;
+      const ended = partnerId && !proposalPending;
       const list = others.map((m) => `
         <label class="member-option">
-          <input type="radio" name="partner" value="${esc(m.id)}" ${m.id === partnerId ? "checked" : ""} />
+          <input type="radio" name="partner" value="${esc(m.id)}" ${waiting && m.id === partnerId ? "checked" : ""} />
           <span class="avatar" style="background:${memberColor(m.id, members)}">${esc(initial(m.name))}</span>
           <span>${esc(m.name)}</span>
         </label>`).join("");
@@ -313,9 +318,11 @@
           <h1>${glyph("handshake")} Accountability Partner</h1>
           <p class="muted">Pair up with one person to support each other's goals. Choose your partner — you'll be connected once they choose you back.</p>
           ${waiting ? `<div class="banner">Waiting for <strong>${esc(memberName(partnerId))}</strong> to choose you back.</div>` : ""}
+          ${ended ? `<div class="banner">You're not paired with <strong>${esc(memberName(partnerId))}</strong> right now. To connect, you both need to choose each other.</div>` : ""}
           ${others.length ? `<div id="partner-list">${list}</div>
           <div class="modal-actions">
-            <button class="btn btn-primary" data-action="save-partner">${waiting ? "Check again" : "Connect"}</button>
+            ${waiting ? `<button class="btn" data-action="check-partner">Check again</button>` : ""}
+            <button class="btn btn-primary" data-action="save-partner">${waiting ? "Change partner" : "Connect"}</button>
           </div>` : `<p class="muted">No other adult members to pair with yet.</p>`}
         </div>`;
     }
@@ -461,6 +468,7 @@
       if (!sel) return;
       const chosen = sel.value;
       const btn = document.querySelector('[data-action="save-partner"]');
+      const label = btn?.textContent;
       if (btn) { btn.disabled = true; btn.textContent = "Saving…"; }
       try {
         if (ME) {
@@ -472,11 +480,12 @@
           const s = await res.json();
           partnerId = s.partner_id ?? chosen;
           partnerReciprocal = !!s.reciprocal;
+          proposalPending = !!s.proposal_pending;
         } else { partnerId = chosen; partnerReciprocal = true; }
         if (partnerReciprocal) { loadFailed = false; dataFailed = false; await loadData(); }
         render();
       } catch (e) {
-        if (btn) { btn.disabled = false; btn.textContent = "Connect"; }
+        if (btn) { btn.disabled = false; btn.textContent = label; }
         console.error("[accountability-partner] could not connect with your partner", e);
         await hubAlert(failureLine(e, { action: "connect with your partner", thing: "partner" }));
       }
@@ -826,6 +835,9 @@
       switch (action) {
         case "retry-load":     start(); break;
         case "save-partner":   savePartner(); break;
+        // Only reads: choosing a partner is also how one is agreed to, so
+        // checking for an answer must never send a choice.
+        case "check-partner":  start(); break;
         case "add-goal":       goalModal(null); break;
         case "edit-goal":      goalModal(commitments.find((c) => c.id === id)); break;
         case "save-goal":      saveGoal(id || null); break;
